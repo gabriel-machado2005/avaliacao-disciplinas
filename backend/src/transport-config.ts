@@ -14,6 +14,10 @@ export function getTransportConfig(env: Environment) {
   if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
     throw new Error('PORT deve ser uma porta entre 1 e 65535.');
   }
+  const host = env.BIND_HOST ?? 'localhost';
+  if (host !== 'localhost' && host !== '0.0.0.0') {
+    throw new Error('BIND_HOST deve ser localhost ou 0.0.0.0.');
+  }
 
   const origin = env.CORS_ORIGIN ?? `${secure ? 'https' : 'http'}://localhost:5173`;
   let url: URL;
@@ -66,5 +70,5 @@ export function getTransportConfig(env: Environment) {
     }
   }
 
-  return { host: 'localhost', port: Number(port), cors, httpsOptions };
+  return { host, port: Number(port), cors, httpsOptions };
 }

@@ -97,9 +97,131 @@ Os quatro perfis foram avaliados em larguras de **360, 390, 768, 1024, 1366 e 19
 
 Esses resultados se limitam aos cenários avaliados e **não representam conformidade integral com WCAG**. Ainda são necessárias verificações com leitores de tela, dispositivos reais, teclado virtual, zoom de 200% e uma variedade maior de navegadores e configurações pessoais. A suíte principal usa Chromium e respostas fictícias da API; as consultas e permissões reais do backend têm testes separados.
 
+## Execução com Docker Compose
+
+Este ambiente é destinado à demonstração e à avaliação acadêmica. Instale o Git e o Docker com o Compose v2 ou posterior (`docker compose`) e inicie o Docker Engine. A primeira execução precisa de internet para baixar as imagens base e as dependências do projeto. Os exemplos de preparação no hospedeiro usam PowerShell. Deixe livres as portas locais `3000` e `5173`.
+
+| Serviço | Função | Acesso |
+| --- | --- | --- |
+| `frontend` | Nginx serve o frontend React compilado. | Porta `8080` no contêiner, publicada em `127.0.0.1:5173`. |
+| `backend` | NestJS executa a API compilada e se conecta a `db:5432`. | Porta `3000` no contêiner, publicada em `127.0.0.1:3000`. |
+| `db` | PostgreSQL 18.6, com banco e usuário exclusivos `avaliacao_disciplinas_docker`. | Porta `5432` na rede do Compose, sem publicação no hospedeiro. |
+
+O PostgreSQL do Compose usa um volume próprio. Ele é independente de qualquer PostgreSQL instalado no hospedeiro. O backend aceita conexões em `0.0.0.0` dentro do contêiner, mas tanto a API quanto o frontend são publicados apenas no loopback do hospedeiro. Esse ambiente usa HTTP local. As configurações de HTTPS da instalação manual continuam disponíveis e não são usadas pelo Compose.
+
+O PostgreSQL usa autenticação `scram-sha-256` com senha para conexões de rede, inclusive a do backend. A exceção `trust` se aplica ao socket Unix e ao loopback interno do próprio contêiner `db`. O acesso ao Docker deve ser restrito a quem pode administrar esse ambiente.
+
+### Clonar e configurar os segredos
+
+```powershell
+git clone https://github.com/gabriel-machado2005/avaliacao-disciplinas.git
+cd avaliacao-disciplinas
+```
+
+Crie `.env.docker` a partir de [`.env.docker.example`](.env.docker.example). O bloco abaixo gera 32 bytes aleatórios para a senha do PostgreSQL e, separadamente, 48 bytes aleatórios para o segredo JWT. Ambos são gravados em hexadecimal sem aparecer no terminal. Se `.env.docker` já existir, reutilize-o conforme o ambiente e preserve seus valores.
+
+```powershell
+if (Test-Path -LiteralPath '.env.docker') {
+    throw '.env.docker já existe.'
+}
+
+$gerador = [Security.Cryptography.RandomNumberGenerator]::Create()
+try {
+    $bytesPostgres = [byte[]]::new(32)
+    $bytesJwt = [byte[]]::new(48)
+    $gerador.GetBytes($bytesPostgres)
+    $gerador.GetBytes($bytesJwt)
+
+    $config = Get-Content -Raw -LiteralPath '.env.docker.example'
+    $config = $config.Replace('DOCKER_POSTGRES_PASSWORD=', 'DOCKER_POSTGRES_PASSWORD=' + [BitConverter]::ToString($bytesPostgres).Replace('-', '').ToLowerInvariant())
+    $config = $config.Replace('DOCKER_JWT_SECRET=', 'DOCKER_JWT_SECRET=' + [BitConverter]::ToString($bytesJwt).Replace('-', '').ToLowerInvariant())
+    New-Item -Path '.env.docker' -ItemType File -Value $config -ErrorAction Stop | Out-Null
+} finally {
+    $gerador.Dispose()
+    Remove-Variable bytesPostgres, bytesJwt, config -ErrorAction SilentlyContinue
+}
+```
+
+Mantenha `.env.docker` fora do Git. Se usar outro shell, copie o mesmo modelo e preencha os dois campos com valores distintos gerados por um gerador criptográfico. Execute os comandos do Compose em um terminal sem `DOCKER_POSTGRES_PASSWORD` e `DOCKER_JWT_SECRET` definidos no ambiente do shell, pois essas variáveis têm precedência sobre o arquivo.
+
+### Construir e iniciar
+
+Execute a partir da raiz do repositório.
+
+```powershell
+docker compose --env-file .env.docker config --quiet
+docker compose --env-file .env.docker up --build -d
+docker compose --env-file .env.docker ps
+```
+
+Na primeira inicialização de um volume vazio, o PostgreSQL executa [`docker/postgres/01-schema.sql`](docker/postgres/01-schema.sql) e prepara as tabelas, os relacionamentos e a extensão `uuid-ossp`. A API inicia depois que o banco fica saudável. O banco começa sem registros da aplicação. A conta de administrador é criada no passo a seguir, e os dados fictícios da validação não são populados automaticamente.
+
+### Criar o primeiro administrador no Docker
+
+Abra um shell interativo no contêiner do backend a partir da raiz do repositório.
+
+```powershell
+docker compose --env-file .env.docker exec backend sh
+```
+
+No shell do contêiner, cole o bloco inteiro e responda aos três prompts. A senha deve ter pelo menos 12 caracteres. Ela é lida com o eco desativado e passada pela variável de ambiente do script, sem entrar nos argumentos do comando nem no histórico do shell. Os valores ficam restritos ao bloco.
+
+```sh
+(
+    set -e
+    printf 'Nome do administrador: '
+    IFS= read -r BOOTSTRAP_ADMIN_NAME
+    printf 'E-mail do administrador: '
+    IFS= read -r BOOTSTRAP_ADMIN_EMAIL
+
+    estado_terminal=$(stty -g)
+    trap 'stty "$estado_terminal"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    printf 'Senha do administrador (mínimo de 12 caracteres): '
+    stty -echo
+    IFS= read -r BOOTSTRAP_ADMIN_PASSWORD
+    stty "$estado_terminal"
+    printf '\n'
+
+    export BOOTSTRAP_ADMIN_NAME BOOTSTRAP_ADMIN_EMAIL BOOTSTRAP_ADMIN_PASSWORD
+    node dist/scripts/create-first-admin.js
+)
+```
+
+O script cria a conta somente se ainda não houver um usuário com perfil `ADMIN`. Após a confirmação, use `exit` para sair do shell do contêiner e entre no frontend com a conta criada.
+
+### Endereços locais
+
+| Recurso | Endereço |
+| --- | --- |
+| Frontend | [http://localhost:5173](http://localhost:5173) |
+| API | [http://localhost:3000](http://localhost:3000) |
+| Swagger UI | [http://localhost:3000/api/docs](http://localhost:3000/api/docs) |
+| OpenAPI em JSON | [http://localhost:3000/api/docs-json](http://localhost:3000/api/docs-json) |
+
+Abra o frontend pelo endereço com `localhost`. O build aponta para `http://localhost:3000`, e o CORS da API autoriza a origem `http://localhost:5173`. O endereço `http://127.0.0.1:5173` é uma origem diferente para o navegador.
+
+### Estado, logs e persistência
+
+```powershell
+docker compose --env-file .env.docker ps
+docker compose --env-file .env.docker logs --tail 100 db backend frontend
+```
+
+Para pausar os serviços e retomá-los com os mesmos contêineres, use `docker compose --env-file .env.docker stop` e `docker compose --env-file .env.docker start`. Para reiniciar os serviços em execução, use `docker compose --env-file .env.docker restart`.
+
+`docker compose --env-file .env.docker down` remove os contêineres e a rede do projeto e preserva o volume nomeado do PostgreSQL. Use `docker compose --env-file .env.docker up -d` para recriar os contêineres com o mesmo volume. O SQL de inicialização só roda quando o volume está vazio. **O comando `docker compose down -v` exclui o volume e seus dados.**
+
+### Problemas comuns
+
+- **Porta ocupada.** No Windows, use `Get-NetTCPConnection -State Listen -LocalPort 3000,5173 -ErrorAction SilentlyContinue` para identificar o processo. Se o NestJS ou o Vite da instalação manual estiver usando uma das portas, encerre o servidor pelo terminal em que foi iniciado e tente novamente. O PostgreSQL do hospedeiro pode continuar em execução.
+- **Banco indisponível.** Confira o estado de `db`, os logs e a presença de `docker/postgres/01-schema.sql`. A montagem requer o arquivo fornecido pelo repositório. Em um volume já inicializado, alterar `DOCKER_POSTGRES_PASSWORD` no arquivo não altera a senha do usuário no banco. Confira a configuração original do volume.
+- **API inacessível ou erro de CORS.** Confirme que `backend` está em execução, que o frontend foi aberto em `http://localhost:5173` e que a API responde em `http://localhost:3000`. Use os endereços HTTP do Compose.
+
 ## Instalação local
 
-**Pré-requisito** — Use um banco PostgreSQL com o esquema já preparado. O repositório ainda não inclui migrações nem inicializa automaticamente um banco vazio.
+**Pré-requisito** — Na instalação manual, prepare o esquema do PostgreSQL antes de iniciar o backend. O Compose automatiza a primeira criação do esquema. O projeto ainda não inclui migrações versionadas.
 
 Use Node.js 24, npm e PostgreSQL. A restauração foi testada no PostgreSQL 18.6.
 
@@ -122,6 +244,7 @@ Preencha `backend/.env` com os dados de conexão do banco PostgreSQL e as config
 | `DB_USERNAME`, `DB_PASSWORD` | Usuário e senha do PostgreSQL. |
 | `JWT_SECRET` | Segredo longo e aleatório para assinar tokens JWT. |
 | `PORT` | Porta da API. O padrão é `3000`. |
+| `BIND_HOST` | Endereço de escuta da API. Aceita `localhost` (padrão) ou `0.0.0.0` (usado no contêiner do backend). |
 | `NODE_ENV` | Em `production`, a documentação Swagger fica desabilitada. |
 | `HTTPS_ENABLED` | `true` para HTTPS ou `false` para HTTP. Sem a variável, o modo HTTP é mantido. Configure em cada servidor. |
 | `HTTPS_CERT_PATH`, `HTTPS_KEY_PATH` | Caminhos do certificado e da chave privada locais, exigidos quando HTTPS está habilitado. |
@@ -133,7 +256,7 @@ Em `frontend/.env`, `VITE_API_BASE_URL` define a URL pública da API. Apenas ess
 
 O [AppModule](backend/src/app.module.ts) usa `synchronize: false` e `installExtensions: false` em todos os ambientes. Antes de iniciar o backend, prepare o esquema completo, incluindo a tabela `administrative_audit_events`, e instale a extensão `uuid-ossp` usada para gerar UUIDs.
 
-O repositório ainda não inclui migrações versionadas, um esquema SQL completo ou um script para preparar um banco vazio. O script do primeiro administrador cria a conta em um banco com esquema existente. Backups com dados reais são reservados à recuperação autorizada e ficam fora do Git.
+O [esquema SQL versionado](docker/postgres/01-schema.sql) é usado pelo Compose para inicializar um banco vazio. Migrações para atualizar bancos existentes ainda não foram implementadas. Na instalação manual, o script do primeiro administrador exige um banco com o esquema já aplicado. Backups com dados reais são reservados à recuperação autorizada e ficam fora do Git.
 
 ### Primeiro administrador
 
@@ -164,7 +287,7 @@ npm --prefix backend run start:dev
 npm --prefix frontend run dev
 ```
 
-No modo HTTP, abra o [frontend](http://localhost:5173) no navegador. A API usa a porta `3000`, e o Vite mantém a porta `5173`, sem trocar automaticamente de porta se ela estiver ocupada. Os dois servidores escutam apenas em `localhost`. A URL da API é centralizada por `VITE_API_BASE_URL`; o backend autoriza somente a origem configurada em `CORS_ORIGIN`.
+No modo HTTP, abra o [frontend](http://localhost:5173) no navegador. A API usa a porta `3000`, e o Vite mantém a porta `5173`, sem trocar automaticamente de porta se ela estiver ocupada. Na configuração padrão, os dois servidores escutam em `localhost`. A URL da API é centralizada por `VITE_API_BASE_URL`. O backend autoriza somente a origem configurada em `CORS_ORIGIN`.
 
 ### HTTPS local
 
@@ -242,6 +365,19 @@ O resultado consolidado das validações de 20/11/2026 é de **726 testes automa
 | **Total** | **726** | |
 
 Os builds e lints dos dois projetos passaram; o lint do backend manteve três avisos em testes existentes. O build do frontend também passou com HTTPS habilitado e caminhos de certificados inexistentes. Os testes de configuração não instalam certificados; a confiança TLS foi conferida separadamente com certificados reais, Node e Brave.
+
+### Validação da entrega com Docker
+
+Estas verificações foram registradas separadamente do total histórico de 726 testes da plataforma.
+
+| Verificação | Resultado |
+| --- | --- |
+| Testes unitários do backend | 441 aprovados. |
+| Testes unitários do frontend | 40 aprovados. |
+| Verificações HTTP integradas | 81 aprovadas, usando a API e o PostgreSQL do Compose com dados fictícios. |
+| Navegador | Fluxos dos quatro perfis conferidos no Chromium com o frontend e a API reais. |
+| Esquema PostgreSQL | 16 tabelas, 16 chaves primárias, 21 chaves estrangeiras e 30 índices. |
+| Persistência | Os registros foram preservados após a reinicialização dos serviços. O login e as consultas voltaram a funcionar com o mesmo esquema e o mesmo volume. |
 
 ### Testes HTTP
 
@@ -335,7 +471,7 @@ A base é sintética, com uma disciplina, três turmas e questionário de 20 per
 
 **Os resultados atendem aos perfis locais ensaiados e não comprovam a capacidade de uma infraestrutura institucional de produção.** Uma implantação exige repetir os testes com hardware, rede, volume de dados e metas próprios.
 
-As instruções de preparação, execução sequencial, verificação e encerramento estão em [Testes locais de carga](tests/load/README.md). Elas exigem certificados confiáveis e uma exportação externa somente do esquema, sem dados reais; o repositório continua sem inicialização automática de banco vazio. Os relatórios completos, manifests de contas e evidências brutas ficam em armazenamento privado, fora do Git. Para testar apenas os scripts, sem iniciar carga:
+As instruções de preparação, execução sequencial, verificação e encerramento estão em [Testes locais de carga](tests/load/README.md). Esse guia descreve o ambiente isolado da campanha, que antecede a configuração do Compose e foi preparado com certificados confiáveis e uma exportação somente do esquema, sem dados reais. Os relatórios completos, manifests de contas e evidências brutas ficam em armazenamento privado, fora do Git. Para testar apenas os scripts, sem iniciar carga:
 
 ```powershell
 node --test tests/load/test/*.test.mjs
@@ -368,7 +504,7 @@ O catálogo, a leitura integral do arquivo e o SHA-256 foram conferidos. O backu
 
 ## Matriz de requisitos e evidências
 
-A matriz segue as seções 1 a 11 da especificação da UniXS. A entrega acadêmica roda localmente em um banco com o esquema preparado. O HTTPS foi verificado nesse ambiente. Uma implantação institucional ainda exige certificados e infraestrutura HTTPS próprios de produção, mudanças do banco versionadas e testes da capacidade do ambiente.
+A matriz segue as seções 1 a 11 da especificação da UniXS. A entrega acadêmica pode rodar localmente pelo Compose, que prepara o esquema em um banco vazio, ou pela instalação manual, na qual o HTTPS foi verificado. Uma implantação institucional ainda exige certificados e infraestrutura HTTPS próprios de produção, migrações versionadas e testes da capacidade do ambiente.
 
 | Seção e requisito | Classificação | Evidência ou limite |
 | --- | --- | --- |
@@ -386,6 +522,6 @@ A matriz segue as seções 1 a 11 da especificação da UniXS. A entrega acadêm
 | 11 · Capacidade para picos de acesso | Atendido e verificado em ambiente local, nos perfis de carga ensaiados | Sete cenários com k6 e 19 ensaios aprovados: 86.868 requisições, 16.025 submissões aceitas e zero erros inesperados. Integridade, duplicidade, divulgação e recuperação verificadas. Os resultados não comprovam capacidade institucional de produção. |
 | 11 · Arquitetura, testes, versionamento e API | Atendido e verificado | Separação por camadas, versionamento com Git, testes automatizados e documentação OpenAPI. |
 | 11 · Backup e restauração | Atendido e verificado | Restauração isolada de 17/11/2026 com 16 tabelas e teste da auditoria na cópia. |
-| Implantação institucional · Migrações versionadas | Não atendido | A sincronização do esquema e a instalação de extensões estão desabilitadas na inicialização. Falta um procedimento versionado para criar e atualizar o esquema. |
+| Implantação institucional · Migrações versionadas | Não atendido | O Compose prepara bancos vazios com o esquema SQL versionado. Ainda faltam migrações para atualizar bancos existentes. A sincronização e a instalação de extensões pelo TypeORM permanecem desabilitadas. |
 | 6 · Agrupamento de comentários com processamento de linguagem natural | Melhoria futura | A especificação trata o recurso como complementar. Hoje a divulgação inclui somente a contagem autorizada de respostas discursivas. |
 | Evolução analítica · Equivalência entre versões de questionários | Melhoria futura | A comparação exige perguntas com o mesmo ID e limites de escala. A composição das turmas pode variar entre períodos. |

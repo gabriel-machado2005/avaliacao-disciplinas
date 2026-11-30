@@ -32,6 +32,19 @@ describe('Configuração de transporte local', () => {
     });
   });
 
+  it.each(['localhost', '0.0.0.0'])('aceita BIND_HOST=%p', (BIND_HOST) => {
+    expect(getTransportConfig({ BIND_HOST }).host).toBe(BIND_HOST);
+  });
+
+  it.each(['', '127.0.0.1', '::', 'backend', 'http://localhost', 'localhost '])(
+    'rejeita BIND_HOST=%p',
+    (BIND_HOST) => {
+      expect(() => getTransportConfig({ BIND_HOST })).toThrow(
+        'BIND_HOST deve ser localhost ou 0.0.0.0.',
+      );
+    },
+  );
+
   it('não lê certificados no modo HTTP explícito', () => {
     const read = jest.spyOn(fs, 'readFileSync');
     expect(getTransportConfig({ ...secure, HTTPS_ENABLED: 'false' }).httpsOptions).toBeUndefined();

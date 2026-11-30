@@ -1,0 +1,54 @@
+name: avaliacao-disciplinas-docker
+
+services:
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: http://localhost:3000
+    ports:
+      - "127.0.0.1:5173:8080"
+
+  backend:
+    build:
+      context: ./backend
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_DATABASE: avaliacao_disciplinas_docker
+      DB_USERNAME: avaliacao_disciplinas_docker
+      DB_PASSWORD: ${DOCKER_POSTGRES_PASSWORD:?Defina DOCKER_POSTGRES_PASSWORD em .env.docker}
+      JWT_SECRET: ${DOCKER_JWT_SECRET:?Defina DOCKER_JWT_SECRET em .env.docker}
+      BIND_HOST: "0.0.0.0"
+      PORT: "3000"
+      HTTPS_ENABLED: "false"
+      CORS_ORIGIN: http://localhost:5173
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:18.6
+    environment:
+      POSTGRES_DB: avaliacao_disciplinas_docker
+      POSTGRES_USER: avaliacao_disciplinas_docker
+      POSTGRES_PASSWORD: ${DOCKER_POSTGRES_PASSWORD:?Defina DOCKER_POSTGRES_PASSWORD em .env.docker}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - type: bind
+        source: ./docker/postgres/01-schema.sql
+        target: /docker-entrypoint-initdb.d/01-schema.sql
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -p 5432 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  postgres_data:
